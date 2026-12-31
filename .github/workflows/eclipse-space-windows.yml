@@ -16,22 +16,23 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $tempFolder=Join-Path $env:RUNNER_TEMP 'space-test'
-          Expand-Archive -LiteralPath space/EclipseSpace-1.0.3-beta-installer.zip -DestinationPath $tempFolder
-          $app=Join-Path $tempFolder 'EclipseSpace-1.0.3-Beta'
+          Expand-Archive -LiteralPath space/EclipseSpace-1.0.4-beta-installer.zip -DestinationPath $tempFolder
+          $app=Join-Path $tempFolder 'EclipseSpace-1.0.4-Beta'
           $testRoot=Join-Path $tempFolder 'install'
           New-Item -ItemType Directory -Path $testRoot | Out-Null
           Copy-Item (Join-Path $app 'PublicKey.xml') $testRoot
           . (Join-Path $app 'Update.ps1') -LibraryOnly -InstallRoot $testRoot
-          $release=VerifyManifest ([IO.File]::ReadAllBytes((Resolve-Path 'space/candidate-1.0.3.json'))) '1.0.0-beta'
-          $installed=Join-Path $testRoot '1.0.3-beta'
-          ExtractPackage ([IO.File]::ReadAllBytes((Resolve-Path 'space/EclipseSpace-1.0.3-beta.zip'))) $release $installed
-          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.3-beta' -NoNewline
+          $release=VerifyManifest ([IO.File]::ReadAllBytes((Resolve-Path 'space/candidate-1.0.4.json'))) '1.0.0-beta'
+          $installed=Join-Path $testRoot '1.0.4-beta'
+          ExtractPackage ([IO.File]::ReadAllBytes((Resolve-Path 'space/EclipseSpace-1.0.4-beta.zip'))) $release $installed
+          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.4-beta' -NoNewline
           $script=Join-Path $installed 'Space.ps1'
           $text=Get-Content -LiteralPath $script -Raw
           $test=@'
           $w.Show()
           $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
           if(!$w.IsVisible){throw "Window not visible"}
+          if($Version.Text -ne 'v1.0.4-beta'){throw 'Incorrect version label'}
           StartHealth
           $deadline=(Get-Date).AddSeconds(100)
           while($script:healthPowerShell -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100;FinishHealth}
