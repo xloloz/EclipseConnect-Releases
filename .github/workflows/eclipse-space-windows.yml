@@ -8,28 +8,56 @@ permissions:
 jobs:
   windows-smoke:
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
-      - name: Test signed package and WPF startup
+      - name: Verify candidate signature, Windows startup, PC health and recycle guards
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $tempFolder=Join-Path $env:RUNNER_TEMP 'space-test'
-          Expand-Archive -LiteralPath space/EclipseSpace-1.0.0-beta-installer.zip -DestinationPath $tempFolder
-          $app=Join-Path $tempFolder 'EclipseSpace-1.0.0-Beta'
+          Expand-Archive -LiteralPath space/EclipseSpace-1.0.1-beta-installer.zip -DestinationPath $tempFolder
+          $app=Join-Path $tempFolder 'EclipseSpace-1.0.1-Beta'
           $testRoot=Join-Path $tempFolder 'install'
           New-Item -ItemType Directory -Path $testRoot | Out-Null
-          New-Item -ItemType Directory -Path (Join-Path $testRoot 'versions') | Out-Null
           Copy-Item (Join-Path $app 'PublicKey.xml') $testRoot
-          Copy-Item (Join-Path $app 'Update.ps1') $testRoot
-          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '0.9.9-beta' -NoNewline
-          & (Join-Path $testRoot 'Update.ps1')
-          if((Get-Content (Join-Path $testRoot 'current.txt') -Raw).Trim() -ne '1.0.0-beta'){throw (Get-Content (Join-Path $testRoot 'update-status.txt') -Raw)}
-          $installed=Join-Path $testRoot 'versions/1.0.0-beta'
+          . (Join-Path $app 'Update.ps1') -LibraryOnly -InstallRoot $testRoot
+          $release=VerifyManifest ([IO.File]::ReadAllBytes((Resolve-Path 'space/candidate-1.0.1.json'))) '1.0.0-beta'
+          $installed=Join-Path $testRoot '1.0.1-beta'
+          ExtractPackage ([IO.File]::ReadAllBytes((Resolve-Path 'space/EclipseSpace-1.0.1-beta.zip'))) $release $installed
+          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.1-beta' -NoNewline
           $script=Join-Path $installed 'Space.ps1'
           $text=Get-Content -LiteralPath $script -Raw
-          $text=$text.Replace('[void]$w.ShowDialog()', '$w.Show(); $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle); if(!$w.IsVisible){throw "Window not visible"}; $w.Close()')
+          $test=@'
+          $w.Show()
+          $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+          if(!$w.IsVisible){throw "Window not visible"}
+          StartHealth
+          $deadline=(Get-Date).AddSeconds(100)
+          while($script:healthPowerShell -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100;FinishHealth}
+          if($script:healthPowerShell -or !$HealthTable.ItemsSource -or @($HealthTable.ItemsSource).Count -lt 6){throw "Health check did not complete"}
+          $testFile=Join-Path $env:TEMP ('space-guard-'+[guid]::NewGuid().ToString('N')+'.txt')
+          [IO.File]::WriteAllText($testFile,'test')
+          try{
+            $f=Get-Item -LiteralPath $testFile
+            $e=[pscustomobject]@{Path=$f.FullName;Bytes=$f.Length;ModifiedUtc=$f.LastWriteTimeUtc}
+            if((CheckRecycle $e) -ne $f.FullName){throw "Expected safe local file"}
+            $e.Bytes++
+            $blocked=$false
+            try{CheckRecycle $e|Out-Null}catch{$blocked=$true}
+            if(!$blocked){throw "Changed file was not blocked"}
+            $e.Path=Join-Path $env:SystemRoot 'notepad.exe'
+            $blocked=$false
+            try{CheckRecycle $e|Out-Null}catch{$blocked=$true}
+            if(!$blocked){throw "Protected system file was not blocked"}
+          }finally{Remove-Item -LiteralPath $testFile -Force}
+          LogError 'UI' 'SmokeTest'
+          RefreshErrors
+          if($Errors.Text -notmatch 'SmokeTest'){throw "Local log did not record error"}
+          $w.Close()
+          if(Test-Path -LiteralPath $script:marker){throw "Session marker not cleared"}
+          '@
+          $text=$text.Replace('[void]$w.ShowDialog()',$test)
           Set-Content -LiteralPath $script -Value $text -Encoding UTF8
           & $script -InstallRoot $testRoot
-          Write-Host 'PASS: Windows PowerShell signed update and WPF startup'
+          Write-Host 'PASS: Windows package, WPF startup, PC health, local error journal and recycle guards'
