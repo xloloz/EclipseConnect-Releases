@@ -16,16 +16,16 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $tempFolder=Join-Path $env:RUNNER_TEMP 'space-test'
-          Expand-Archive -LiteralPath space/EclipseSpace-1.0.1-beta-installer.zip -DestinationPath $tempFolder
-          $app=Join-Path $tempFolder 'EclipseSpace-1.0.1-Beta'
+          Expand-Archive -LiteralPath space/EclipseSpace-1.0.2-beta-installer.zip -DestinationPath $tempFolder
+          $app=Join-Path $tempFolder 'EclipseSpace-1.0.2-Beta'
           $testRoot=Join-Path $tempFolder 'install'
           New-Item -ItemType Directory -Path $testRoot | Out-Null
           Copy-Item (Join-Path $app 'PublicKey.xml') $testRoot
           . (Join-Path $app 'Update.ps1') -LibraryOnly -InstallRoot $testRoot
-          $release=VerifyManifest ([IO.File]::ReadAllBytes((Resolve-Path 'space/candidate-1.0.1.json'))) '1.0.0-beta'
-          $installed=Join-Path $testRoot '1.0.1-beta'
-          ExtractPackage ([IO.File]::ReadAllBytes((Resolve-Path 'space/EclipseSpace-1.0.1-beta.zip'))) $release $installed
-          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.1-beta' -NoNewline
+          $release=VerifyManifest ([IO.File]::ReadAllBytes((Resolve-Path 'space/candidate-1.0.2.json'))) '1.0.0-beta'
+          $installed=Join-Path $testRoot '1.0.2-beta'
+          ExtractPackage ([IO.File]::ReadAllBytes((Resolve-Path 'space/EclipseSpace-1.0.2-beta.zip'))) $release $installed
+          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.2-beta' -NoNewline
           $script=Join-Path $installed 'Space.ps1'
           $text=Get-Content -LiteralPath $script -Raw
           $test=@'
@@ -36,12 +36,19 @@ jobs:
           $deadline=(Get-Date).AddSeconds(100)
           while($script:healthPowerShell -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100;FinishHealth}
           if($script:healthPowerShell -or !$HealthTable.ItemsSource -or @($HealthTable.ItemsSource).Count -lt 6){throw "Health check did not complete"}
-          $testFile=Join-Path $env:TEMP ('space-guard-'+[guid]::NewGuid().ToString('N')+'.txt')
+          $testFile=Join-Path (Join-Path $env:LOCALAPPDATA 'Temp') ('space-guard-'+[guid]::NewGuid().ToString('N')+'.tmp')
           [IO.File]::WriteAllText($testFile,'test')
+          [IO.File]::SetLastWriteTimeUtc($testFile,[DateTime]::UtcNow.AddDays(-9))
           try{
             $f=Get-Item -LiteralPath $testFile
             $e=[pscustomobject]@{Path=$f.FullName;Bytes=$f.Length;ModifiedUtc=$f.LastWriteTimeUtc}
             if((CheckRecycle $e) -ne $f.FullName){throw "Expected safe local file"}
+            $originalTime=$e.ModifiedUtc
+            $e.ModifiedUtc=[DateTime]::UtcNow
+            $blocked=$false
+            try{CheckRecycle $e|Out-Null}catch{$blocked=$true}
+            if(!$blocked){throw "Recent file was not blocked"}
+            $e.ModifiedUtc=$originalTime
             $e.Bytes++
             $blocked=$false
             try{CheckRecycle $e|Out-Null}catch{$blocked=$true}
@@ -56,8 +63,16 @@ jobs:
           if($Errors.Text -notmatch 'SmokeTest'){throw "Local log did not record error"}
           $w.Close()
           if(Test-Path -LiteralPath $script:marker){throw "Session marker not cleared"}
+          Set-Content -LiteralPath (Join-Path $InstallRoot 'verified.txt') -Value 'PASS'
           '@
+          # Keep the production trap unchanged on disk; for this temporary
+          # test copy, fail rather than opening a modal error dialog on CI.
+          $t=$null;$e=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseInput($text,[ref]$t,[ref]$e)
+          $traps=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.TrapStatementAst]},$true))
+          foreach($trap in ($traps|Sort-Object {$_.Extent.StartOffset} -Descending)){$text=$text.Remove($trap.Extent.StartOffset,$trap.Extent.EndOffset-$trap.Extent.StartOffset)}
           $text=$text.Replace('[void]$w.ShowDialog()',$test)
           Set-Content -LiteralPath $script -Value $text -Encoding UTF8
           & $script -InstallRoot $testRoot
+          if(!(Test-Path -LiteralPath (Join-Path $testRoot 'verified.txt'))){throw 'Smoke test did not finish'}
           Write-Host 'PASS: Windows package, WPF startup, PC health, local error journal and recycle guards'
