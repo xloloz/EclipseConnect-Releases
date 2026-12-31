@@ -33,6 +33,7 @@ jobs:
           $w.Show()
           $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
           if(!$w.IsVisible){throw 'Dashboard not visible'}
+          if($Version.Text -ne 'v1.0.0-beta'){throw 'Version display incorrect'}
           $m1=$script:metrics.Sample();Start-Sleep -Milliseconds 700;$m2=$script:metrics.Sample()
           if($m2.CPU -lt 0 -or $m2.CPU -gt 100 -or $m2.Memory -lt 0 -or $m2.Memory -gt 100){throw 'Native CPU/RAM measurement unavailable'}
           $script:cpuCurrent=$m2.CPU;$script:ramCurrent=$m2.Memory
