@@ -1,0 +1,82 @@
+name: Eclipse Pulse Windows smoke test
+on:
+  push:
+    branches: [eclipse-pulse]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify signature, WPF dashboard, system metrics, FPS parser and pinned engine
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tempFolder=Join-Path $env:RUNNER_TEMP 'pulse-test'
+          Expand-Archive -LiteralPath pulse/EclipsePulse-1.0.0-beta-installer.zip -DestinationPath $tempFolder
+          $app=Join-Path $tempFolder 'EclipsePulse-1.0.0-Beta'
+          $testRoot=Join-Path $tempFolder 'install'
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          Copy-Item (Join-Path $app 'PublicKey.xml') $testRoot
+          . (Join-Path $app 'Update.ps1') -LibraryOnly -InstallRoot $testRoot
+          $manifest=Join-Path (Get-Location) 'pulse/candidate.json'
+          $release=VerifyManifest ([IO.File]::ReadAllBytes($manifest)) '0.9.9-beta'
+          $installed=Join-Path $testRoot '1.0.0-beta'
+          ExtractPackage ([IO.File]::ReadAllBytes((Join-Path (Get-Location) 'pulse/EclipsePulse-1.0.0-beta.zip'))) $release $installed
+          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '1.0.0-beta' -NoNewline
+          $scriptFile=Join-Path $installed 'Pulse.ps1'
+          $text=Get-Content -LiteralPath $scriptFile -Raw
+          $test=@'
+          $w.Show()
+          $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+          if(!$w.IsVisible){throw 'Dashboard not visible'}
+          $m1=$script:metrics.Sample();Start-Sleep -Milliseconds 700;$m2=$script:metrics.Sample()
+          if($m2.CPU -lt 0 -or $m2.CPU -gt 100 -or $m2.Memory -lt 0 -or $m2.Memory -gt 100){throw 'Native CPU/RAM measurement unavailable'}
+          $script:cpuCurrent=$m2.CPU;$script:ramCurrent=$m2.Memory
+          StartGPU
+          $deadline=(Get-Date).AddSeconds(25)
+          while($script:gpuHandle -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100;FinishGPU}
+          if($script:gpuHandle){throw 'GPU check did not finish'}
+          $acc=[EclipsePulse.FrameAccumulator]::new(999)
+          $acc.AddLine('Application,ProcessID,SwapChainAddress,Dropped,MsBetweenPresents')
+          foreach($i in 1..60){$acc.AddLine('sample.exe,999,0xABC,0,10')}
+          $acc.AddLine('other.exe,1000,0xABC,0,1')
+          $script:frame=$acc.Get()
+          if($script:frame.Frames -ne 60 -or $script:frame.Fps -ne 100){throw 'Frame parser failed'}
+          $script:sessionStarted=Get-Date;$script:selectedName='synthetic test'
+          RenderReport
+          if($Report.Text -notmatch 'Mean present FPS'){throw 'Report unavailable'}
+          ShowIdeas @('storage','invalid-id','gpu') 'Test'
+          if($IdeaText.Text -notmatch 'graphics setting' -or $IdeaText.Text -match 'invalid-id'){throw 'Recommendation allowlist failed'}
+          StartAI
+          $deadline=(Get-Date).AddSeconds(55)
+          while($script:aiPowerShell -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100;FinishAI}
+          if($script:aiPowerShell -or !$IdeaText.Text){throw 'AI fallback failed'}
+          $OverlayButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+          if(!$script:overlay){throw 'Overlay did not open'}
+          $OverlayButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+          if($script:overlay){throw 'Overlay did not close'}
+          & $script:setupCode $presentExe
+          if(![EclipsePulse.FrameCapture]::Verified($presentExe)){throw 'Pinned engine not verified'}
+          $pm=Start-Process -FilePath $presentExe -ArgumentList '--help' -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $InstallRoot 'presentmon-help.txt') -RedirectStandardError (Join-Path $InstallRoot 'presentmon-error.txt')
+          if(!$pm.WaitForExit(5000)){ $pm.Kill();throw 'PresentMon help did not finish'}
+          $help=(Get-Content (Join-Path $InstallRoot 'presentmon-help.txt') -Raw)+(Get-Content (Join-Path $InstallRoot 'presentmon-error.txt') -Raw)
+          if($help -notmatch 'process_id' -or $help -notmatch 'v1_metrics'){throw 'Expected PresentMon options absent'}
+          LogError 'UI' 'SmokeTest'
+          RefreshErrors
+          if($Errors.Text -notmatch 'SmokeTest'){throw 'Local log did not record error'}
+          $w.Close()
+          Set-Content -LiteralPath (Join-Path $InstallRoot 'verified.txt') -Value 'PASS'
+          '@
+          $t=$null;$e=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseInput($text,[ref]$t,[ref]$e)
+          $traps=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.TrapStatementAst]},$true))
+          foreach($trap in ($traps|Sort-Object {$_.Extent.StartOffset} -Descending)){$text=$text.Remove($trap.Extent.StartOffset,$trap.Extent.EndOffset-$trap.Extent.StartOffset)}
+          $text=$text.Replace('[void]$w.ShowDialog()',$test)
+          Set-Content -LiteralPath $scriptFile -Value $text -Encoding UTF8
+          & $scriptFile -InstallRoot $testRoot
+          if(!(Test-Path -LiteralPath (Join-Path $testRoot 'verified.txt'))){throw 'Windows smoke test did not finish'}
+          Write-Host 'PASS: Windows dashboard, CPU/RAM, parser fixture, report, AI fallback, overlay, verified engine and local log'
