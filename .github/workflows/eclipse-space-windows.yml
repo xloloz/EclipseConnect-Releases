@@ -1,0 +1,35 @@
+name: Eclipse Space Windows smoke test
+on:
+  push:
+    branches: [eclipse-space]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test signed package and WPF startup
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tempFolder=Join-Path $env:RUNNER_TEMP 'space-test'
+          Expand-Archive -LiteralPath space/EclipseSpace-1.0.0-beta-installer.zip -DestinationPath $tempFolder
+          $app=Join-Path $tempFolder 'EclipseSpace-1.0.0-Beta'
+          $testRoot=Join-Path $tempFolder 'install'
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $testRoot 'versions') | Out-Null
+          Copy-Item (Join-Path $app 'PublicKey.xml') $testRoot
+          Copy-Item (Join-Path $app 'Update.ps1') $testRoot
+          Set-Content -Path (Join-Path $testRoot 'current.txt') -Value '0.9.9-beta' -NoNewline
+          & (Join-Path $testRoot 'Update.ps1')
+          if((Get-Content (Join-Path $testRoot 'current.txt') -Raw).Trim() -ne '1.0.0-beta'){throw (Get-Content (Join-Path $testRoot 'update-status.txt') -Raw)}
+          $installed=Join-Path $testRoot 'versions/1.0.0-beta'
+          $script=Join-Path $installed 'Space.ps1'
+          $text=Get-Content -LiteralPath $script -Raw
+          $text=$text.Replace('[void]$w.ShowDialog()', '$w.Show(); $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle); if(!$w.IsVisible){throw "Window not visible"}; $w.Close()')
+          Set-Content -LiteralPath $script -Value $text -Encoding UTF8
+          & $script -InstallRoot $testRoot
+          Write-Host 'PASS: Windows PowerShell signed update and WPF startup'
